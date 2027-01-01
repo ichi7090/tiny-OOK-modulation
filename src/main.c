@@ -13,9 +13,12 @@
  *                        (alt TxD: PB2 via PORTMUX_USART0_ALT1_gc)
  *                        TWI0 default: PB1=SDA, PB0=SCL
  *
- * Notes:
- *   - TCA0 WO0 generates 500 kHz (PER=19, CMP0=10 @ 10 MHz) -> CCL LUT1 IN0
- *   - CCL TRUTH1 = 0x02 (~TxD && TCA0) -> idle (TxD=1) outputs 0V
+ * Payload Layout (10 bytes + 0x55 preamble + 2-byte Modbus CRC-16 = 13 bytes):
+ *   [0..1] : TMP117 raw temperature (int16 BE, 7.8125 mdegC/LSB)
+ *   [2..3] : TMP117 config/status register (uint16 BE)
+ *   [4..5] : Frame sequence counter (uint16 BE)
+ *   [6]    : Sensor OK flags (bit0: TMP117, bit1: LPS33K)
+ *   [7..9] : LPS33K raw pressure (uint24 BE: OUT_H, OUT_L, OUT_XL; /4096 = hPa)
  */
 /*
  * OOK Modulation Logic (inverted UART TX gating):
@@ -40,21 +43,30 @@
 
 /* Telemetry / Burst tuning */
 #define TX_INTERVAL_SEC   60U
-#define TX_BURST_COUNT    2U      /* 2-3 bursts is usually enough at 1200 bps */
+#define TX_BURST_COUNT    2U
 #define TX_BURST_GAP_MS   30U
 
 /* TMP117 I2C constants */
-#define TMP117_ADDR_7BIT   0x48U  /* ADD0=GND (0x49:VDD, 0x4A:SDA, 0x4B:SCL) */
-#define TMP117_REG_TEMP    0x00U
-#define TMP117_REG_CONF    0x01U
-/* MOD=11 (One-Shot) | AVG=11 (64 averages, highest accuracy) -> 0x0360 */
+#define TMP117_ADDR_7BIT         0x48U  /* ADD0=GND */
+#define TMP117_REG_TEMP          0x00U
+#define TMP117_REG_CONF          0x01U
 #define TMP117_CFG_ONESHOT_AVG64 0x0360U
 #define TMP117_DATA_READY_bm     (1U << 13)
 
-/* TWI0 baud @ 10 MHz (~100 kHz standard mode) */
-#define TWI_BAUD_100KHZ 45U
+/* LPS33K I2C constants */
+#define LPS33K_ADDR_7BIT         0x5DU  /* SA0=VDD (0x5C if SA0=GND) */
+#define LPS33K_REG_CTRL1         0x10U
+#define LPS33K_REG_CTRL2         0x11U
+#define LPS33K_REG_STATUS        0x27U
+#define LPS33K_REG_PRESS_XL      0x28U
+#define LPS33K_CTRL1_PD_BDU      0x02U  /* ODR=000 (Power-down/One-Shot), BDU=1 */
+#define LPS33K_CTRL2_ONESHOT     0x11U  /* IF_ADD_INC=1, ONE_SHOT=1 */
+#define LPS33K_STATUS_PDA_bm     0x01U
 
-/* 1200 bps @ 10 MHz (USARTn.BAUD = 64 * F_CPU / (16 * baud) = 4 * F_CPU / baud) */
+/* TWI0 baud @ 10 MHz (~100 kHz standard mode) */
+#define TWI0_BAUD_100KHZ 45U
+
+/* 1200 bps @ 10 MHz */
 #define UART_BAUD_VALUE(baud) ((uint16_t)(((uint32_t)F_CPU * 4UL) / (uint32_t)(baud)))
 
 static volatile uint16_t g_sec_ticks = 0;
@@ -64,7 +76,6 @@ ISR(RTC_PIT_vect) {
     g_sec_ticks++;
 }
 
-/* CRC-16/IBM (Modbus, poly 0xA001 reflected, init 0xFFFF) */
 static uint16_t crc16_update(uint16_t crc, uint8_t data) {
     crc ^= data;
     for (uint8_t i = 0; i < 8; i++) {
@@ -78,13 +89,11 @@ static uint16_t crc16_update(uint16_t crc, uint8_t data) {
 }
 
 static void clk_init_10mhz(void) {
-    /* Prescaler = 2 (20 MHz OSC20M -> 10 MHz) */
     ccp_write_io((volatile uint8_t *)&CLKCTRL.MCLKCTRLB,
                  CLKCTRL_PDIV_2X_gc | CLKCTRL_PEN_bm);
 }
 
 static void rtc_pit_init_1hz(void) {
-    /* Internal 32.768 kHz OSCULP32K -> RTC PIT 1 Hz (CYC32768) */
     while (RTC.PITSTATUS & RTC_CTRLBUSY_bm) {
         ;
     }
@@ -94,7 +103,6 @@ static void rtc_pit_init_1hz(void) {
 }
 
 static void delay_ms_busy(uint16_t ms) {
-    /* ~10 MHz rough busy delay for short inter-burst / conversion waits */
     while (ms--) {
         for (volatile uint16_t i = 0; i < 1250U; i++) {
             ;
@@ -103,7 +111,6 @@ static void delay_ms_busy(uint16_t ms) {
 }
 
 static void tca0_enable_500khz(void) {
-    /* 10 MHz / (19 + 1) = 500 kHz, CMP0 = 10 -> ~50% duty */
     TCA0.SINGLE.CTRLB = TCA_SINGLE_WGMODE_SINGLESLOPE_gc | TCA_SINGLE_CMP0EN_bm;
     TCA0.SINGLE.PER   = 19;
     TCA0.SINGLE.CMP0  = 10;
@@ -140,7 +147,7 @@ static void ccl_lut1_enable_ook_pa7(void) {
 
     CCL.LUT1CTRLB = CCL_INSEL0_TCA0_gc | CCL_INSEL1_USART0_gc;
     CCL.LUT1CTRLC = CCL_INSEL2_MASK_gc;
-    CCL.TRUTH1    = 0x02; /* (~TxD) && TCA0 */
+    CCL.TRUTH1    = 0x02;
 
     CCL.LUT1CTRLA = CCL_FILTSEL_DISABLE_gc | CCL_OUTEN_bm | CCL_ENABLE_bm;
     CCL.CTRLA     = CCL_ENABLE_bm;
@@ -152,17 +159,17 @@ static void ccl_disable(void) {
     PORTA.OUTCLR = PIN7_bm;
 }
 
-static void TWI_enable(void) {
-    TWI0.MBAUD = TWI_BAUD_100KHZ;
-    TWI0.MCTRLA = TWI_ENABLE_bm;
+static void twi0_enable(void) {
+    TWI0.MBAUD   = TWI0_BAUD_100KHZ;
+    TWI0.MCTRLA  = TWI_ENABLE_bm;
     TWI0.MSTATUS = TWI_BUSSTATE_IDLE_gc;
 }
 
-static void TWI_disable(void) {
+static void twi0_disable(void) {
     TWI0.MCTRLA = 0;
 }
 
-static uint8_t TWI_wait_w(uint16_t timeout) {
+static uint8_t twi0_wait_w(uint16_t timeout) {
     while (!(TWI0.MSTATUS & TWI_WIF_bm)) {
         if (TWI0.MSTATUS & (TWI_ARBLOST_bm | TWI_BUSERR_bm)) {
             return 0;
@@ -174,7 +181,7 @@ static uint8_t TWI_wait_w(uint16_t timeout) {
     return (TWI0.MSTATUS & TWI_RXACK_bm) ? 0 : 1;
 }
 
-static uint8_t TWI_wait_r(uint16_t timeout) {
+static uint8_t twi0_wait_r(uint16_t timeout) {
     while (!(TWI0.MSTATUS & TWI_RIF_bm)) {
         if (TWI0.MSTATUS & (TWI_ARBLOST_bm | TWI_BUSERR_bm)) {
             return 0;
@@ -186,65 +193,71 @@ static uint8_t TWI_wait_r(uint16_t timeout) {
     return 1;
 }
 
-static uint8_t tmp117_write_reg16(uint8_t reg, uint16_t val) {
-    TWI0.MADDR = (uint8_t)(TMP117_ADDR_7BIT << 1);
-    if (!TWI_wait_w(4000U)) {
+static uint8_t i2c_write_bytes(uint8_t addr7, uint8_t reg, const uint8_t *buf, uint8_t len) {
+    TWI0.MADDR = (uint8_t)(addr7 << 1);
+    if (!twi0_wait_w(4000U)) {
         TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
     TWI0.MDATA = reg;
-    if (!TWI_wait_w(4000U)) {
+    if (!twi0_wait_w(4000U)) {
         TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
-    TWI0.MDATA = (uint8_t)(val >> 8);
-    if (!TWI_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
-        return 0;
-    }
-
-    TWI0.MDATA = (uint8_t)(val & 0xFFU);
-    if (!TWI_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
-        return 0;
+    for (uint8_t i = 0; i < len; i++) {
+        TWI0.MDATA = buf[i];
+        if (!twi0_wait_w(4000U)) {
+            TWI0.MCTRLB = TWI_MCMD_STOP_gc;
+            return 0;
+        }
     }
 
     TWI0.MCTRLB = TWI_MCMD_STOP_gc;
     return 1;
 }
 
-static uint8_t tmp117_read_reg16(uint8_t reg, uint16_t *out) {
-    /* Write pointer */
-    TWI0.MADDR = (uint8_t)(TMP117_ADDR_7BIT << 1);
-    if (!TWI_wait_w(4000U)) {
+static uint8_t i2c_read_bytes(uint8_t addr7, uint8_t reg, uint8_t *buf, uint8_t len) {
+    TWI0.MADDR = (uint8_t)(addr7 << 1);
+    if (!twi0_wait_w(4000U)) {
         TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
+
     TWI0.MDATA = reg;
-    if (!TWI_wait_w(4000U)) {
+    if (!twi0_wait_w(4000U)) {
         TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
-    /* Repeated start for read */
-    TWI0.MADDR = (uint8_t)((TMP117_ADDR_7BIT << 1) | 0x01U);
-    if (!TWI_wait_r(4000U)) {
-        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
+    TWI0.MADDR = (uint8_t)((addr7 << 1) | 0x01U);
+    for (uint8_t i = 0; i < len; i++) {
+        if (!twi0_wait_r(4000U)) {
+            TWI0.MCTRLB = TWI_MCMD_STOP_gc;
+            return 0;
+        }
+        buf[i] = TWI0.MDATA;
+        if ((i + 1U) < len) {
+            TWI0.MCTRLB = TWI_ACKACT_ACK_gc | TWI_MCMD_RECVTRANS_gc;
+        } else {
+            TWI0.MCTRLB = TWI_ACKACT_NACK_gc | TWI_MCMD_STOP_gc;
+        }
+    }
+    return 1;
+}
+
+static uint8_t tmp117_write_reg16(uint8_t reg, uint16_t val) {
+    uint8_t d[2] = {(uint8_t)(val >> 8), (uint8_t)(val & 0xFFU)};
+    return i2c_write_bytes(TMP117_ADDR_7BIT, reg, d, 2);
+}
+
+static uint8_t tmp117_read_reg16(uint8_t reg, uint16_t *out) {
+    uint8_t d[2];
+    if (!i2c_read_bytes(TMP117_ADDR_7BIT, reg, d, 2)) {
         return 0;
     }
-    uint8_t hi = TWI0.MDATA;
-
-    TWI0.MCTRLB = TWI_ACKACT_ACK_gc | TWI_MCMD_RECVTRANS_gc;
-    if (!TWI_wait_r(4000U)) {
-        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
-        return 0;
-    }
-    uint8_t lo = TWI0.MDATA;
-
-    TWI0.MCTRLB = TWI_ACKACT_NACK_gc | TWI_MCMD_STOP_gc;
-    *out = ((uint16_t)hi << 8) | lo;
+    *out = ((uint16_t)d[0] << 8) | d[1];
     return 1;
 }
 
@@ -255,9 +268,8 @@ static uint8_t tmp117_read_oneshot_avg64(int16_t *raw_temp, uint16_t *status_out
         return 0;
     }
 
-    /* 64 averages take ~1s; poll DATA_READY with timeout */
     for (uint16_t t = 0; t < 1500U; t++) {
-        delay_ms_busy(50U);
+        delay_ms_busy(1U);
         if (tmp117_read_reg16(TMP117_REG_CONF, &cfg) && (cfg & TMP117_DATA_READY_bm)) {
             break;
         }
@@ -274,6 +286,42 @@ static uint8_t tmp117_read_oneshot_avg64(int16_t *raw_temp, uint16_t *status_out
 
     *raw_temp = (int16_t)raw;
     *status_out = cfg;
+    return 1;
+}
+
+static uint8_t lps33k_read_oneshot(uint8_t press_be[3]) {
+    uint8_t v = LPS33K_CTRL1_PD_BDU;
+    if (!i2c_write_bytes(LPS33K_ADDR_7BIT, LPS33K_REG_CTRL1, &v, 1)) {
+        return 0;
+    }
+
+    v = LPS33K_CTRL2_ONESHOT;
+    if (!i2c_write_bytes(LPS33K_ADDR_7BIT, LPS33K_REG_CTRL2, &v, 1)) {
+        return 0;
+    }
+
+    uint8_t st = 0;
+    for (uint8_t t = 0; t < 100U; t++) {
+        delay_ms_busy(1U);
+        if (i2c_read_bytes(LPS33K_ADDR_7BIT, LPS33K_REG_STATUS, &st, 1) && (st & LPS33K_STATUS_PDA_bm)) {
+            break;
+        }
+    }
+
+    if (!(st & LPS33K_STATUS_PDA_bm)) {
+        return 0;
+    }
+
+    /* Read OUT_XL (0x28), OUT_L (0x29), OUT_H (0x2A) via auto-increment */
+    uint8_t raw[3];
+    if (!i2c_read_bytes(LPS33K_ADDR_7BIT, LPS33K_REG_PRESS_XL, raw, 3)) {
+        return 0;
+    }
+
+    /* Pack as big-endian uint24 (OUT_H, OUT_L, OUT_XL) */
+    press_be[0] = raw[2];
+    press_be[1] = raw[1];
+    press_be[2] = raw[0];
     return 1;
 }
 
@@ -327,24 +375,30 @@ int main(void) {
         uint8_t payload[10] = {0};
         int16_t temp_raw = 0;
         uint16_t cfg_status = 0;
-        uint8_t ok = 0;
+        uint8_t press_be[3] = {0};
+        uint8_t flags = 0;
 
-        /* 1. Read TMP117 at highest averaging (AVG=64, One-Shot) */
-        TWI_enable();
-        ok = tmp117_read_oneshot_avg64(&temp_raw, &cfg_status);
-        TWI_disable();
+        /* 1. Read TMP117 and LPS33K over TWI0 */
+        twi0_enable();
+        if (tmp117_read_oneshot_avg64(&temp_raw, &cfg_status)) {
+            flags |= 0x01U;
+        }
+        if (lps33k_read_oneshot(press_be)) {
+            flags |= 0x02U;
+        }
+        twi0_disable();
 
-        /* 2. Build 10-byte payload (big-endian raw 7.8125mdeg/LSB + status + seq + flags) */
+        /* 2. Build 10-byte payload */
         payload[0] = (uint8_t)((uint16_t)temp_raw >> 8);
         payload[1] = (uint8_t)((uint16_t)temp_raw & 0xFFU);
         payload[2] = (uint8_t)(cfg_status >> 8);
         payload[3] = (uint8_t)(cfg_status & 0xFFU);
         payload[4] = (uint8_t)(seq >> 8);
         payload[5] = (uint8_t)(seq & 0xFFU);
-        payload[6] = ok ? 0x01U : 0x00U;
-        payload[7] = 0x00U;
-        payload[8] = 0x00U;
-        payload[9] = 0x00U;
+        payload[6] = flags;
+        payload[7] = press_be[0];
+        payload[8] = press_be[1];
+        payload[9] = press_be[2];
         seq++;
 
         /* 3. Transmit OOK bursts */
