@@ -31,7 +31,7 @@ jobs:
       - name: Compile and check size
         run: |
           MCU="${{ matrix.mcu }}"
-          avr-gcc -mmcu="$MCU" -Os -Wall -Wextra -ffunction-sections -fdata-sections -Wl,--gc-sections src/main.c -o "firmware-${MCU}.elf"
+          avr-gcc -mmcu="$MCU" -Os -Wall -Wextra -ffunction-sections -fdata-sections -fstack-usage -Wl,--gc-sections src/main.c -o "firmware-${MCU}.elf"
           avr-objcopy -O ihex -R .eeprom "firmware-${MCU}.elf" "firmware-${MCU}.hex"
           avr-size --format=avr --mcu="$MCU" "firmware-${MCU}.elf"
 
