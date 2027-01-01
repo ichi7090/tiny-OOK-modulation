@@ -1,3 +1,32 @@
+/*
+ * Pin Assignment (500 kHz carrier-gated OOK TX, 10 MHz CLK_PER)
+ *
+ * Common / Bus:
+ *   PA0       : UPDI / RESET (programming, do not load)
+ *   PA7       : LUT1-OUT -> R2 (330R) -> C1 (0.01uF) -> 2-wire OOK bus
+ *   PA3       : Unused (no CCL LUT1-OUT on 402/1604; keep high-Z or fixed)
+ *
+ * MCU-specific USART0 TxD (routed internally to CCL LUT1 IN1):
+ *   ATtiny402 (8-SOIC)  : PA6 = USART0 TxD (pin 2), PA7 = LUT1-OUT (pin 3)
+ *   ATtiny1604 (14-SOIC) : PA1 = USART0 TxD (pin 11), PA7 = LUT1-OUT (pin 5)
+ *                          (alt TxD: PB2 via PORTMUX_USART0_ALT1_gc)
+ *
+ * Notes:
+ *   - TCA0 WO0 generates 500 kHz (PER=19, CMP0=10 @ 10 MHz) -> CCL LUT1 IN0
+ *   - CCL TRUTH1 = 0x02 (~TxD && TCA0) -> idle (TxD=1) outputs 0V
+ */
+/*
+ * OOK Modulation Logic (inverted UART TX gating):
+ *   OUT = (~TxD) && CLK_500k  (CCL LUT1: IN2=MASK(0), IN1=USART0 TxD, IN0=TCA0 WO0)
+ *   TRUTH1 = 0x02 -> outputs 500 kHz burst only during Start/Data 0 (TxD=0);
+ *                    idle/Mark (TxD=1) is 0V (stops carrier, saves power/EMI).
+ *
+ * Receiver / Demodulation note:
+ *   - Frame bits are inverted relative to standard UART (start = VDET rising edge).
+ *   - Preamble 0x55 inverts to 0xAA (still usable for bit/frame sync).
+ *   - Invert received payload/CRC bytes before CRC-16 verification.
+ */
+
 #define F_CPU 10000000UL
 
 #include <avr/io.h>
@@ -23,7 +52,7 @@ static uint16_t crc16_update(uint16_t crc, uint8_t data) {
 
 static void clk_init_10mhz(void) {
     /* Prescaler = 2 (20 MHz OSC20M -> 10 MHz) */
-    ccp_write_io((void *)&CLKCTRL.MCLKCTRLB,
+    ccp_write_io((volatile uint8_t *)&CLKCTRL.MCLKCTRLB,
                  CLKCTRL_PDIV_2X_gc | CLKCTRL_PEN_bm);
 }
 
@@ -36,15 +65,23 @@ static void tca0_init_500khz(void) {
 }
 
 static void usart0_init_1200bps(void) {
-    /* PA6 is default TxD on ATtiny402 */
+#if defined(__AVR_ATtiny1604__)
+    /* Default TxD on ATtiny1604 is PA1 (alt: PB2 via PORTMUX_USART0_ALT1_gc) */
+    PORTA.DIRSET = PIN1_bm;
+#elif defined(__AVR_ATtiny402__)
+    /* Default TxD on ATtiny402 is PA6 */
     PORTA.DIRSET = PIN6_bm;
+#else
+#error "Unsupported MCU for USART0 TxD pin mapping"
+#endif
+
     USART0.BAUD  = UART_BAUD_VALUE(1200U);
     USART0.CTRLC = USART_CHSIZE_8BIT_gc | USART_PMODE_DISABLED_gc | USART_SBMODE_1BIT_gc;
     USART0.CTRLB = USART_TXEN_bm;
 }
 
 static void ccl_lut1_init_ook_pa7(void) {
-    /* PA7 = LUT1-OUT */
+    /* PA7 = LUT1-OUT on both ATtiny402 and ATtiny1604 */
     PORTA.DIRSET = PIN7_bm;
 
     /* Disable before configuring protected LUT registers */
