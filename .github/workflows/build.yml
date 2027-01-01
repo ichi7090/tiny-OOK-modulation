@@ -34,6 +34,8 @@ jobs:
           avr-gcc -mmcu="$MCU" -Os -Wall -Wextra -ffunction-sections -fdata-sections -fstack-usage -Wl,--gc-sections src/main.c -o "firmware-${MCU}.elf"
           avr-objcopy -O ihex -R .eeprom "firmware-${MCU}.elf" "firmware-${MCU}.hex"
           avr-size --format=avr --mcu="$MCU" "firmware-${MCU}.elf"
+          echo "=== Stack usage (main.su) ==="
+          sort -t$'\t' -k2 -nr main.su || cat main.su
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
