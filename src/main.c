@@ -1,6 +1,7 @@
 #define F_CPU 10000000UL
 
 #include <avr/io.h>
+#include <avr/cpufunc.h>
 #include <stdint.h>
 #include <stddef.h>
 
