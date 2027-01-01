@@ -52,7 +52,7 @@
 #define TMP117_DATA_READY_bm     (1U << 13)
 
 /* TWI0 baud @ 10 MHz (~100 kHz standard mode) */
-#define TWI0_BAUD_100KHZ 45U
+#define TWI_BAUD_100KHZ 45U
 
 /* 1200 bps @ 10 MHz (USARTn.BAUD = 64 * F_CPU / (16 * baud) = 4 * F_CPU / baud) */
 #define UART_BAUD_VALUE(baud) ((uint16_t)(((uint32_t)F_CPU * 4UL) / (uint32_t)(baud)))
@@ -152,31 +152,31 @@ static void ccl_disable(void) {
     PORTA.OUTCLR = PIN7_bm;
 }
 
-static void twi0_enable(void) {
-    TWI0.MBAUD = TWI0_BAUD_100KHZ;
-    TWI0.MCTRLA = TWI0_ENABLE_bm;
-    TWI0.MSTATUS = TWI0_BUSSTATE_IDLE_gc;
+static void TWI_enable(void) {
+    TWI0.MBAUD = TWI_BAUD_100KHZ;
+    TWI0.MCTRLA = TWI_ENABLE_bm;
+    TWI0.MSTATUS = TWI_BUSSTATE_IDLE_gc;
 }
 
-static void twi0_disable(void) {
+static void TWI_disable(void) {
     TWI0.MCTRLA = 0;
 }
 
-static uint8_t twi0_wait_w(uint16_t timeout) {
-    while (!(TWI0.MSTATUS & TWI0_WIF_bm)) {
-        if (TWI0.MSTATUS & (TWI0_ARBLOST_bm | TWI0_BUSERR_bm)) {
+static uint8_t TWI_wait_w(uint16_t timeout) {
+    while (!(TWI0.MSTATUS & TWI_WIF_bm)) {
+        if (TWI0.MSTATUS & (TWI_ARBLOST_bm | TWI_BUSERR_bm)) {
             return 0;
         }
         if (--timeout == 0) {
             return 0;
         }
     }
-    return (TWI0.MSTATUS & TWI0_RXACK_bm) ? 0 : 1;
+    return (TWI0.MSTATUS & TWI_RXACK_bm) ? 0 : 1;
 }
 
-static uint8_t twi0_wait_r(uint16_t timeout) {
-    while (!(TWI0.MSTATUS & TWI0_RIF_bm)) {
-        if (TWI0.MSTATUS & (TWI0_ARBLOST_bm | TWI0_BUSERR_bm)) {
+static uint8_t TWI_wait_r(uint16_t timeout) {
+    while (!(TWI0.MSTATUS & TWI_RIF_bm)) {
+        if (TWI0.MSTATUS & (TWI_ARBLOST_bm | TWI_BUSERR_bm)) {
             return 0;
         }
         if (--timeout == 0) {
@@ -188,62 +188,62 @@ static uint8_t twi0_wait_r(uint16_t timeout) {
 
 static uint8_t tmp117_write_reg16(uint8_t reg, uint16_t val) {
     TWI0.MADDR = (uint8_t)(TMP117_ADDR_7BIT << 1);
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
     TWI0.MDATA = reg;
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
     TWI0.MDATA = (uint8_t)(val >> 8);
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
     TWI0.MDATA = (uint8_t)(val & 0xFFU);
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
-    TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    TWI0.MCTRLB = TWI_MCMD_STOP_gc;
     return 1;
 }
 
 static uint8_t tmp117_read_reg16(uint8_t reg, uint16_t *out) {
     /* Write pointer */
     TWI0.MADDR = (uint8_t)(TMP117_ADDR_7BIT << 1);
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
     TWI0.MDATA = reg;
-    if (!twi0_wait_w(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_w(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
 
     /* Repeated start for read */
     TWI0.MADDR = (uint8_t)((TMP117_ADDR_7BIT << 1) | 0x01U);
-    if (!twi0_wait_r(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    if (!TWI_wait_r(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
     uint8_t hi = TWI0.MDATA;
 
-    TWI0.MCTRLB = TWI0_ACKACT_ACK_gc | TWI0_MCMD_RECVTRANS_gc;
-    if (!twi0_wait_r(4000U)) {
-        TWI0.MCTRLB = TWI0_MCMD_STOP_gc;
+    TWI0.MCTRLB = TWI_ACKACT_ACK_gc | TWI_MCMD_RECVTRANS_gc;
+    if (!TWI_wait_r(4000U)) {
+        TWI0.MCTRLB = TWI_MCMD_STOP_gc;
         return 0;
     }
     uint8_t lo = TWI0.MDATA;
 
-    TWI0.MCTRLB = TWI0_ACKACT_NACK_gc | TWI0_MCMD_STOP_gc;
+    TWI0.MCTRLB = TWI_ACKACT_NACK_gc | TWI_MCMD_STOP_gc;
     *out = ((uint16_t)hi << 8) | lo;
     return 1;
 }
@@ -330,9 +330,9 @@ int main(void) {
         uint8_t ok = 0;
 
         /* 1. Read TMP117 at highest averaging (AVG=64, One-Shot) */
-        twi0_enable();
+        TWI_enable();
         ok = tmp117_read_oneshot_avg64(&temp_raw, &cfg_status);
-        twi0_disable();
+        TWI_disable();
 
         /* 2. Build 10-byte payload (big-endian raw 7.8125mdeg/LSB + status + seq + flags) */
         payload[0] = (uint8_t)((uint16_t)temp_raw >> 8);
