@@ -1,0 +1,42 @@
+name: Build ATtiny402 and 1604 OOK modulation
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mcu: [attiny402, attiny1604]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AVR toolchain
+        if: steps.cache-avr.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc-avr avr-libc binutils-avr
+
+      - name: Compile and check size
+        run: |
+          MCU="${{ matrix.mcu }}"
+          avr-gcc -mmcu="$MCU" -Os -Wall -Wextra -ffunction-sections -fdata-sections -Wl,--gc-sections src/main.c -o "firmware-${MCU}.elf"
+          avr-objcopy -O ihex -R .eeprom "firmware-${MCU}.elf" "firmware-${MCU}.hex"
+          avr-size --format=avr --mcu="$MCU" "firmware-${MCU}.elf"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ookmod-${{ matrix.mcu }}
+          path: firmware-${{ matrix.mcu }}.hex
